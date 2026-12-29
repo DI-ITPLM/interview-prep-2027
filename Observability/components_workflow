@@ -1,0 +1,266 @@
+Here is how each component fits together in this repo, what it actually does, and what it means operationally.
+1. Metrics pipeline
+Applications / Kubernetes / Endpoints
+        ↓
+Prometheus exporters + Blackbox probes
+        ↓
+Prometheus (scrape, store, query, evaluate rules)
+        ├── Alertmanager → prometheus-msteams → Teams
+        ├── remote_write → CPS Prometheus / Mimir POC
+        └── Grafana Prometheus datasource
+Prometheus
+Role: Metrics database, scraper, query engine, and rule evaluator.
+How it works in this repo:
+- Pull-based: Prometheus periodically scrapes targets (/metrics) and stores time-series samples.
+- Scrapes:
+- Kong metrics (kong-metrics job)
+- Kubernetes pods with scrape annotations (kubernetes-pods)
+- kube-state-metrics, cAdvisor
+- Blackbox exporter probe results
+- Stores data locally with a retention window.
+- Uses remote_write to send metrics to CPS central Prometheus and Mimir POC, enabling cross-cluster aggregation.
+- Evaluates alerting rules in prometheus_alerting_rules.yml.
+What it means:
+- Prometheus is the source of truth for metrics and alert evaluation.
+- It uses PromQL for queries like rate(), increase(), up, probe_success.
+- If Prometheus itself is down, its local metrics and alert rules stop evaluating — which is why we cross-monitor Prometheus instances from the opposite cluster.
+Blackbox exporter
+Role: External synthetic probing of endpoints without application instrumentation.
+How it works:
+Prometheus → /probe?target=...&module=... → Blackbox → HTTP/TCP/ICMP endpoint
+- Prometheus calls Blackbox via a scrape job.
+- Blackbox performs the real HTTP request using a module definition:
+- timeout
+- expected status code
+- custom headers / basic auth
+- Returns metrics:
+- probe_success → 1 healthy, 0 failed
+- probe_http_status_code
+- probe_duration_seconds
+In this repo:
+- Modules in prometheus/blackbox_exporter.yaml:
+- http_200_api — APIM health endpoints with API key
+- http_200_api_proxy — external/proxied APIM endpoints
+- http_200_grafana_loki — Grafana datasource health endpoints
+- http_200_prometheus — direct Prometheus /-/ready
+- Used for:
+- APIM /healthz endpoints
+- Grafana datasource health
+- Prometheus /-/ready
+- Per-environment auth headers are defined in:
+- prometheus/{case,cps}/{test,prod}/blackbox_exporter.yaml
+What it means:
+- Blackbox gives us synthetic “can we reach it” health signals.
+- It lets us probe services we do not control or cannot instrument.
+- We must be careful with auth: stale credentials produce probe_success=0 even if the service is healthy.
+Alertmanager
+Role: Receives firing alerts from Prometheus, groups/deduplicates/routes them, and sends notifications.
+How it works:
+Prometheus evaluates rule → sends alert to Alertmanager
+Alertmanager groups/silences/routes → webhook to prometheus-msteams
+In this repo:
+- Configured in prometheus/prometheus_values.yaml:
+- msteams-receiver webhook to http://prometheus-msteams:2000/grafana
+- group_wait, group_interval, repeat_interval
+- send_resolved: true
+- Handles:
+- grouping by alertname
+- repeat notifications
+- resolved notifications after resolve_timeout
+- silence/inhibition if configured
+What it means:
+- Alertmanager does not evaluate alert expressions — Prometheus does that.
+- Alertmanager is the notification policy layer.
+- Resolved alerts depend on Alertmanager lifecycle (resolve_timeout), which is why a resolved message may appear several minutes after the issue clears.
+prometheus-msteams
+Role: Adapter between Alertmanager webhook JSON and Microsoft Teams message card/adaptive card format.
+How it works:
+Alertmanager → POST /grafana → prometheus-msteams → Power Automate Teams webhook
+- Uses a card template to render alert title, status, labels, annotations, and link.
+- workflowWebhook: true uses Power Automate workflow endpoint.
+- Receives both firing and resolved payloads.
+What it means:
+- Alertmanager cannot directly post Teams adaptive cards; this proxy handles the formatting and webhook contract.
+- prometheus-msteams logs show whether Teams POST returned 200 and whether resolved cards were generated.
+Prometheus remote_write / central Prometheus / Mimir
+Role: Cross-cluster metric aggregation and longer-term storage.
+In this repo:
+- CASE Prometheus remote-writes to CPS central Prometheus.
+- Mimir POC is included as another remote-write target.
+- Grafana queries central Prometheus-CPS-Test/Prod datasources for unified views.
+What it means:
+- Local Prometheus owns local scraping and local alerting.
+- Remote write means central dashboards can query metrics from multiple clusters.
+- It introduces a dependency for central queries, so local vs central health should be understood separately.
+2. Logs pipeline
+Applications / FluentBit
+        ↓ OTLP
+OpenTelemetry Collector
+        ├── processors: filter, redact, batch
+        ├── exporters: CPS OTel, S3, debug, Loki POC
+        ↓
+Loki / S3
+        ↓
+Grafana Loki datasource
+FluentBit
+Role: Lightweight log collection and forwarding agent.
+How it works:
+- Runs close to applications or audit-log input.
+- Reads/tails logs or receives HTTP input.
+- Can parse and enrich logs.
+- In this repo, fluentbit/ config ships Konnect audit logs over OTLP HTTP to OTel Collector (otel-collector.monitoring.svc.cluster.local:4318).
+What it means:
+- FluentBit is designed to be small and efficient at the edge.
+- It is not the full processing/storage system; it forwards to OTel.
+OpenTelemetry Collector
+Role: Central telemetry pipeline for logs, metrics, and traces.
+How it works:
+A Collector pipeline has three stages:
+1. Receivers — receives telemetry:
+- OTLP HTTP receiver
+- basic auth extension
+2. Processors — transforms data:
+- filter/attributes — drops logs without service.name or deployment.environment
+- transform/redact-secrets — masks bearer tokens, API keys, etc.
+- batch — groups data for efficient export
+3. Exporters — sends data out:
+- otlphttp/cps-otel — to central CPS OTel
+- awss3 — archive raw logs to S3
+- debug/basic — prints to collector stdout for troubleshooting
+- otlphttp/loki-poc — test-only dual-ship to Loki POC
+In this repo:
+- otel/otel_values.yaml — base pipeline
+- otel/case/{test,prod}/otel_values.yaml — platform/env overrides
+- otel/cps/{test,prod}/otel_values.yaml
+- otel-extensions/templates/ — ingress, pull secret, S3 secret
+What it means:
+- OTel Collector is vendor-neutral: it decouples producers from backends.
+- It is the place to filter noise, redact secrets, batch, retry, and route logs.
+- Resource attributes (service.name, deployment.environment, k8s.namespace.name) are critical because they become Loki labels.
+Loki
+Role: Log aggregation and query backend, optimized for label-based log queries.
+How it works:
+- Stores log streams indexed by labels, not full text.
+- Queried using LogQL.
+- Grafana uses Loki datasource for log dashboards and Explore.
+In this repo:
+- Loki datasource definitions: grafana/common/datasources/loki.tf
+- Log dashboard: grafana/common/apim_logs_dashboard.tf
+- Typical LogQL:
+{service_name="kong"}
+{deployment_environment=~"case-prod|prod", k8s_namespace_name="cosie-kong-prod"}
+- Alert examples use count_over_time(...[5m]).
+What it means:
+- Loki is cheap to operate because it indexes labels, not full-text.
+- Bad labels or high-cardinality labels hurt query performance.
+- Log presence alerts (count_over_time) are not the same as Loki health (probe_success).
+S3
+Role: Durable raw log archive.
+How it works:
+- OTel awss3 exporter uploads batches to S3 buckets with prefixes.
+- In this repo, test and prod have separate buckets:
+- test-cicwf-kong-logs-bucket
+- prod-cicwf-kong-logs-bucket
+What it means:
+- S3 gives long-term retention and replay/audit capability independent of Loki.
+- S3 failures do not stop Loki if exporters are independent, but they can fill queues and cause noise if misconfigured.
+- S3 credentials should be rotated/validated; stale keys produce 403 InvalidAccessKeyId and queue-full errors.
+Tempo
+Role: Distributed tracing backend.
+How it works:
+- Stores traces; Grafana queries traces by trace ID / service / time.
+- OTel Collector can receive OTLP traces and export them.
+In this repo:
+- Datasource: grafana/common/datasources/tempo.tf
+- OTel base config has a traces pipeline, but currently exports traces only to debug/basic in the base config.
+- Tempo is available as a Grafana datasource for future/full tracing integration.
+What it means:
+- Metrics tell you “what is slow/erroring”; logs tell you “what happened”; traces tell you “where in the request path it happened”.
+- Trace ID correlation between Loki logs and Tempo traces is powerful when trace propagation is enabled.
+3. Visualization and alerting layer
+Grafana
+Role: Query, visualize, explore, and alert across datasources.
+How it works:
+- Connects to datasources:
+- Prometheus (CASE/CPS)
+- Loki
+- Tempo
+- CloudWatch
+- Dashboards query datasources using PromQL/LogQL/CloudWatch queries.
+- Grafana unified alerting evaluates alert rules and sends notifications through contact points.
+In this repo:
+- Terraform-managed under grafana/:
+- grafana/common/main.tf — provider, org 58, modules
+- grafana/common/datasources/ — datasource provisioning
+- grafana/modules/apim-grafana/ — reusable dashboards and alert groups
+- grafana/common/alert-routing/ — contact points and notification policies
+- grafana/common/apim_logs_dashboard.tf — logs dashboard
+- Some alert rules and dashboards are still managed manually in Grafana UI (e.g. CIC Microservices/Common datasource availability rules).
+What it means:
+- Grafana does not store metrics/logs; it queries backends.
+- If Grafana or a datasource is down, panels show errors/no data.
+- Grafana unified alerting is useful for cross-datasource alerting, but rule management should be consistent (Terraform vs UI) to avoid drift.
+Terraform / OpenTofu
+Role: Configuration-as-code control plane for Grafana.
+How it works:
+- Defines Grafana datasources, folders, dashboards, contact points, notification policies, and some alert rule groups.
+- CI runs validate → plan → apply → test.
+- Separate state per platform/module.
+What it means:
+- Changes are reviewable, repeatable, and auditable.
+- Any manual UI change creates drift unless imported/managed.
+- Production applies need controlled/manual approval.
+4. CI/CD and Kubernetes layer
+GitLab CI
+Role: Automates decryption, deployment, validation, rollback.
+Stages/practices:
+- Load AWS secrets
+- Decrypt Helm secrets with helm secrets --backend vals
+- Helm upgrade/install with --wait
+- Matrix deploy to case/cps
+- Test environment first, then manual prod jobs
+- Rollback and uninstall jobs
+Helm and Kubernetes
+Role: Runtime deployment and lifecycle of Prometheus, Blackbox, OTel, FluentBit, msteams.
+Important behavior:
+- ConfigMap/Secret changes only reach pods when the pod template changes or pods restart.
+- This repo often sets random podAnnotations.hash / podLabels.hash to force rollout.
+- helm upgrade --wait ensures new pods become ready before job success.
+What it means:
+- “Pipeline succeeded” is not enough; verify pod start time, config contents, and metrics.
+- Secret updates in AWS Secrets Manager require redeploy for env-var consumers.
+5. End-to-end example
+Alert flow
+1. Prometheus evaluates:
+probe_success{job="api-endpoint-prometheus", instance="https://apim-monitoring-test.pods.siemens.cloud/-/ready"} == 0
+2. If true for 5m, alert becomes firing.
+3. Alertmanager routes to msteams-receiver.
+4. prometheus-msteams formats adaptive card and POSTs to Teams webhook.
+5. When probe succeeds again, Prometheus stops sending firing; Alertmanager resolves after resolve_timeout (5m) and sends resolved card.
+Log flow
+1. Application/FluentBit sends logs over OTLP to OTel Collector.
+2. OTel filters invalid resource attributes, redacts secrets, batches.
+3. OTel exports to CPS OTel and S3.
+4. Loki stores logs with labels (service_name, deployment_environment, k8s_namespace_name).
+5. Grafana dashboard queries Loki with LogQL.
+Control flow
+1. Engineer edits values/config in Git.
+2. CI validates/renders Helm chart and Terraform plan.
+3. Helm upgrade applies ConfigMaps/Deployments.
+4. Pods restart and pick up new config/secrets.
+5. Grafana datasource/dashboard/alerts update via Terraform.
+6. Metrics/logs verify behavior.
+6. Key takeaways
+- Prometheus = metrics storage + metric alert evaluation.
+- Blackbox = synthetic external probes.
+- Alertmanager = grouping/routing/notification lifecycle.
+- prometheus-msteams = Teams notification adapter.
+- FluentBit = edge log collector/forwarder.
+- OTel Collector = central telemetry processing/export pipeline.
+- Loki = label-indexed log store queried by LogQL.
+- S3 = durable raw log archive.
+- Tempo = trace backend/datasource.
+- Grafana = visualization/exploration + unified alerting UI.
+- Terraform = Grafana configuration as code.
+- GitLab CI/Helm/Kubernetes = deployment/control plane and runtime.
+The core principle: collect independently, process centrally, store in the right backend, visualize in Grafana, alert on explicit health/data signals, and manage the configuration as code.
