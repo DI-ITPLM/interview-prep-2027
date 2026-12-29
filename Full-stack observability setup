@@ -1,0 +1,7 @@
+We run observability as code across CASE and CPS platforms (Infra Provider) and test/prod environments.
+Prometheus scrapes Kubernetes, Kong, and blackbox probes.
+Alertmanager routes alerts to Teams through prometheus-msteams.
+FluentBit and OpenTelemetry Collector ship logs to Loki and S3.
+Grafana is managed through Terraform for datasources, dashboards, alert rules, contact points, and notification policies.
+Deployments are done through GitLab CI with Helm, vals-based secret decryption, OIDC cluster auth, and manual production gates.
+We monitor datasources independently across clusters so one Prometheus instance can still alert when the other is unavailable, and we separate datasource health from traffic/log freshness to avoid noisy alerts.
