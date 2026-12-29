@@ -1,0 +1,164 @@
+We run observability as code across CASE and CPS platforms (Infra Provider) and test/prod environments.
+Prometheus scrapes Kubernetes, Kong, and blackbox probes.
+Alertmanager routes alerts to Teams through prometheus-msteams.
+FluentBit and OpenTelemetry Collector ship logs to Loki and S3.
+Grafana is managed through Terraform for datasources, dashboards, alert rules, contact points, and notification policies.
+Deployments are done through GitLab CI with Helm, vals-based secret decryption, OIDC cluster auth, and manual production gates.
+We monitor datasources independently across clusters so one Prometheus instance can still alert when the other is unavailable, and we separate datasource health from traffic/log freshness to avoid noisy alerts.
+
+1. High-level mental model
+This repo manages observability for two platforms and two environments:
+- Platforms: case and cps
+- Environments: test and prod
+- Clusters/namespaces:
+- CASE Test: case-k8s-private-dev-1 / kong-test
+- CASE Prod: case-k8s-private-prod-fargate / kong-prod
+- CPS Test: dema-platform-services / apim-test
+- CPS Prod: dema-platform-services / apim-prod
+It covers the three observability pillars:
+Metrics  → Prometheus, Blackbox exporter, Alertmanager
+Logs     → FluentBit, OpenTelemetry Collector, Loki, S3
+Traces   → OpenTelemetry Collector, Tempo datasource
+Visualization & Alerting → Grafana, managed partly with Terraform
+The architecture is intentionally designed so that monitoring does not depend on a single component.
+2. Architecture and data flows
+Metrics flow
+Kubernetes / Kong / APIM endpoints
+            ↓ scrape
+       Prometheus
+       ├── local alert rules
+       ├── Alertmanager → prometheus-msteams → Teams
+       ├── remote_write → CPS central Prometheus / Mimir POC
+       └── queried by Grafana
+Key components:
+- Prometheus Helm chart
+- Base: prometheus/prometheus_values.yaml
+- Env overrides: prometheus/case/{test,prod}/prometheus_values.yaml, prometheus/cps/{test,prod}/prometheus_values.yaml
+- Prometheus extensions in prometheus/prometheus-extensions/templates/:
+- prometheus_configmap.yaml — scrape configs, alerting config
+- prometheus_alerting_rules.yml — Prometheus alert rules
+- prometheus_web.yml — basic auth users
+- prometheus_ingress.yaml — ALB/Contour ingress
+- Blackbox exporter
+- Base config: prometheus/blackbox_exporter.yaml
+- Per-env auth headers: prometheus/{case,cps}/{test,prod}/blackbox_exporter.yaml
+- Alertmanager + prometheus-msteams
+- Alertmanager route configured in prometheus/prometheus_values.yaml
+- Teams webhook config in prometheus/{case,cps}/{test,prod}/prometheus-msteams.yaml
+Logs flow
+Applications / FluentBit
+        ↓ OTLP
+OpenTelemetry Collector
+        ├── otlphttp/cps-otel → central OTel → Loki
+        ├── awss3 → S3 bucket
+        ├── debug/basic
+        └── otlphttp/loki-poc (test)
+Key files:
+- otel/Chart.yaml
+- otel/otel_values.yaml
+- otel/case/{test,prod}/otel_values.yaml
+- otel/cps/{test,prod}/otel_values.yaml
+- fluentbit/ — Konnect audit log shipping
+OTel Collector pipeline:
+- Receivers: OTLP HTTP with basic auth
+- Processors: filter unwanted attributes, redact secrets, batch
+- Exporters: CPS OTel, S3, debug, and Loki POC for test
+Grafana flow
+Grafana (Terraform-managed)
+  ├── datasources: Prometheus CASE/CPS, Loki, Tempo, CloudWatch
+  ├── dashboards: APIM logs, service dashboards, health dashboards
+  ├── Grafana alert rules and folders
+  └── contact points / notification policies → Teams
+Key Terraform files:
+- grafana/common/main.tf — provider, org 58, modules
+- grafana/common/datasources/ — Prometheus, Loki, Tempo, CloudWatch datasources
+- grafana/case/main.tf / grafana/cps/main.tf — platform dashboards and alerts
+- grafana/modules/apim-grafana/ — reusable healthcheck/dashboard/alert modules
+- grafana/common/alert-routing/ — contact points and notification policies
+Important datasource UIDs:
+Datasource
+Prometheus-CASE-Test
+Prometheus-CASE-Prod
+Prometheus-CPS-Test
+Prometheus-CPS-Prod
+3. Alerting model
+There are two alerting mechanisms.
+Prometheus/Alertmanager alerting
+Prometheus rule → Alertmanager → prometheus-msteams → Teams channel
+Example rules in prometheus_alerting_rules.yml:
+- GrafanaLokiTestDown / GrafanaLokiProdDown
+- PrometheusCPSTestDown / PrometheusCPSProdDown
+Lifecycle:
+inactive → pending → firing → resolved
+Important concepts:
+- for: 5m — alert must remain true for 5 minutes
+- resolve_timeout: 5m — Alertmanager waits before resolving an alert that stops reporting
+- send_resolved: true — resolved notifications are sent to Teams
+Grafana unified alerting
+Grafana alert rules live in folders such as:
+- CIC Microservices/Common
+- Datasource unavailability | LOKI | Test/PROD
+- Datasource unavailability | Prometheus | Test/Prod
+- Datasource unavailability | Cloudwatch | Test/Prod
+- HealthCheck (CPS) — external/internal APIM endpoint health checks
+- HealthCheck for CASE equivalents
+These rules use Grafana contact points and notification policies to route to Teams.
+4. Monitoring design patterns we follow
+Independent failure domains
+Never use a datasource to monitor itself.
+Example:
+- CASE Prometheus probes CPS Prometheus /-/ready
+- CPS Prometheus probes CASE Prometheus /-/ready
+- Prometheus blackbox probes Grafana datasource health endpoints for Loki
+This means if one Prometheus instance is down, the opposite instance can still trigger an alert.
+Health vs data freshness
+Do not confuse:
+- Datasource health: probe_success == 0 / Prometheus /-/ready
+- Scrape status: up == 0
+- Data freshness: log/metrics presence, e.g. count_over_time(...[5m])
+A datasource can be healthy while logs are missing due to ingestion/traffic issues.
+Explicit alert windows
+Avoid alert queries like count_over_time(...[$__auto]) with range query mode. $__auto can resolve to a 1-second window and cause flapping.
+Prefer explicit, instant queries:
+(
+  sum(count_over_time({...}[5m])) > bool 0
+) or vector(0)
+5. CI/CD and deployment process
+The .gitlab-ci.yml pipeline handles:
+load_aws_secrets
+install-otel
+install-fluentbit
+grafana validate / plan / apply / test
+install-test → helmTest-test → curlTest-test → rollback-test
+install-prod → helmTest-prod → curlTest-prod → rollback-prod
+Key practices:
+- Matrix deployment for case and cps
+- Helm upgrade --install --wait --timeout
+- helm-secrets + vals to resolve ref+awssecrets://... references
+- Short-lived AWS OIDC tokens for EKS access
+- Manual prod jobs for controlled rollout
+- Random pod hash annotations to force pod restart on config changes
+- Rollback and uninstall jobs available
+Example OTel deployment restarts pods because ci/otel.yaml injects:
+--set opentelemetry-collector.podAnnotations.hash=$(echo $RANDOM | md5sum ...)
+This is useful for config changes but means every OTel deploy rolls pods.
+6. Real troubleshooting lessons from this repo
+Case 1: Loki datasource alert flapping
+- Alert used count_over_time(...[$__auto]) in range query.
+- $__auto resolved to 1 second, checking only the last second.
+- Result: false “datasource unavailability” alerts despite Loki being healthy.
+- Fix: explicit window and instant query; separate health from log presence.
+Case 2: Test log ingestion gap
+- App logs stopped for ~27h.
+- Alert fired after the 1h window became empty.
+- Verified via Loki log stream counts that logs were genuinely missing.
+- Root cause was test log ingestion pipeline, not Loki unavailability.
+Case 3: Prometheus /-/ready 401 alert
+- Alert PrometheusCPSTestDown fired because probe returned 401.
+- Prometheus endpoint was healthy; authentication failed.
+- basic-auth-header in Secrets Manager was stale compared to password.
+- Fix: regenerate basic-auth-header or use basic_auth with current password secret.
+- Verified with direct curl and Prometheus probe_success = 1.
+Case 4: Resolved alert delay
+- Alert resolved only after Prometheus pod rollout and Alertmanager resolve_timeout.
+- prometheus-msteams logs showed resolved card POST returned HTTP 200.
