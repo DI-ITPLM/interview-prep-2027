@@ -1,0 +1,39 @@
+refer https://notes.kodekloud.com/docs/Certified-Kubernetes-Administrator-CKA
+
+CORE CONCEPT:
+Cluster architecture | Control plane components, worker nodes, etcd, kubelet
+Pods | Smallest deployable unit, container spec, init containers
+ReplicaSet | Ensures a specified number of pod replicas
+Deployment | Declarative updates, rollouts, rollbacks
+Services | ClusterIP, NodePort, LoadBalancer, DNS
+
+Master Node Components
+etcd — the cluster datastore
+kube-scheduler - selects the best node for a Pod based on resource requests, node capacity, and scheduling policies (for example, taints/tolerations and node affinity)
+Node controller: handles node lifecycle events (registration, unavailability, removal).
+Deployment/ReplicaSet controllers: ensure the desired number of replicas are running.
+ServiceAccount and other controllers: manage authentication objects and domain-specific resources.
+kube-apiserver — the cluster front-end
+The kube-apiserver is the primary management component. It exposes the Kubernetes API used by administrators, controllers, and kubelets.
+All control plane components and external tools read from and write to the cluster through the kube-apiserver.
+kubelets report node and Pod status to the kube-apiserver, and controllers act on changes observed via the API.
+
+Container runtime - Nodes need a container runtime to run container images, responsible for pulling images, starting containers, and exposing container lifecycle information to the kubelet.
+
+Worker node components
+kubelet: the node agent responsible for registering the node, receiving Pod specs from the API server, and ensuring containers are started and healthy. It regularly reports status back to the API server.
+kube-proxy: manages networking rules on the node so Pods and Services can communicate. It implements Service load-balancing using iptables or IPVS.
+Container runtime: pulls and runs container images (e.g., containerd, CRI-O).
+
+Docker vs Containerd
+to support multiple runtimes, Kubernetes introduced the Container Runtime Interface (CRI) — a plugin interface so any CRI-compatible runtime could integrate with kubelet.
+
+containerd - containerd is a runtime originally extracted from Docker and is a separate, CNCF-graduated project.
+It implements core primitives for pulling images, managing content/storage, creating and managing containers and tasks, and delegating execution to an OCI runtime (for example, runc).
+You can install and run containerd independently of Docker if you only need runtime functionality.
+
+crictl -- commandline utility to intercact with cri compatible runtimes
+
+Use caution when creating containers with crictl on a node managed by kubelet. The kubelet may delete containers that it doesn’t recognize. Prefer crictl for inspection and debugging operations.
+refer https://github.com/kubernetes-sigs/cri-tools
+
