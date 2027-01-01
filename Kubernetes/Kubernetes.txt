@@ -1,0 +1,1458 @@
+Kubernetes
+----------
+
+Module2
+
+List the properties of pod
+kubectl explain pod.spec | less
+
+how to run a standalone pod
+kubectl run podname --image=imagename
+
+to get the overview of currently running pods
+kubectl get pods
+
+describe the properties of currently running pod
+Kubectl describe pod podname
+
+Kubectl describe pod podname | less
+
+hint: to come out of this describe page press "q"
+
+
+kubectl create -f file.yaml
+- Creates resource
+- Fails if already exists
+
+kubectl apply -f file.yaml
+- Creates if not exists
+- Updates if exists (most used)
+
+kubectl delete -f file.yaml
+- Deletes resource
+
+kubectl replace -f file.yaml
+- Replaces entire resource
+- Must already exist
+
+Tip: YAML Generation (kubectl)
+
+- Do NOT write YAML manually, generate it
+
+- Use:
+  --dry-run=client -o yaml > file.yaml
+
+- Example:
+  kubectl run mynginx --image=nginx --dry-run=client -o yaml > mynginx.yaml
+
+- After generating YAML:
+  kubectl apply -f file.yaml
+
+
+#multi-container pod
+ 
+sidecar containers --> operate within the same Pod as the main application, enabling communication and resource sharing. A container that enhances the primary application for instance for logging.
+
+Ambassador container--> A container that represents the primary container to outside world, such as proxy.
+
+Adapter container--> a container that used to adopt the traffic or data pattern in other application in the cluster.
+
+
+#Namespaces
+kubectl get resourceName -A
+kubectl get pods -A
+
+kubectl create ns mynamespace
+
+
+Troubleshooting
+kubectl get pod
+kubectl describe pod podname
+kubectl logs podname
+kubectl exec -it podname.sh --to execute shell cmds in pod
+
+TIP: how to set env var using cli
+use --env
+kubectl run mydb --image=mariadb --env MARIADB_ROOT_PASSWORD=password
+
+To Do:
+create a microdb pod in microservice namespace using MariaDB image by declarative way
+
+kubectl run microdb --image=mariadb --env MARIADB_ROOT_PASSWORD=password -n microservice --dry-run=client -o yaml > microdb.yaml
+
+this imperative cmd generate yaml 
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: null
+  labels:
+    run: microdb
+  name: microdb
+  namespace: microservice
+spec:
+  containers:
+  - env:
+    - name: MARIADB_ROOT_PASSWORD
+      value: password
+    image: mariadb
+    name: microdb
+    resources: {}
+  dnsPolicy: ClusterFirst
+  restartPolicy: Always
+status: {}
+
+error:
+kubectl apply -f microdb.yaml -n microservice
+Error from server (NotFound): error when creating "microdb.yaml": namespaces "microservice" not found
+
+solution:
+step 1: create namespace
+kubectl create ns microservice --dry-run=client -o yaml > microdb.yaml
+
+step2:run pod in namespace (append the existing file use >>)
+kubectl run microdb --image=mariadb --env MARIADB_ROOT_PASSWORD=password -n microservice --dry-run=client -o yaml >> microdb.yaml
+
+step3: edit the yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  creationTimestamp: null
+  name: microservice
+spec: {}
+status: {}
+
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: null
+  labels:
+    run: microdb
+  name: microdb
+  namespace: microservice
+spec:
+  containers:
+  - env:
+    - name: MARIADB_ROOT_PASSWORD
+      value: password
+    image: mariadb
+    name: microdb
+    resources: {}
+  dnsPolicy: ClusterFirst
+  restartPolicy: Always
+status: {}
+
+
+step4:  create pod in namespace 
+kubectl apply -f microdb.yaml
+namespace/microservice created
+pod/microdb created
+
+------------------------------------------
+
+Init containers
+Special containers that run before the main container
+Must finish successfully first
+If init container fails, main container does not start
+
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: init-demo
+spec:
+  containers:
+  - name: nginx
+    image: nginx
+    ports:
+    - containerPort: 80
+    volumeMounts:
+    - name: workdir
+      mountPath: /usr/share/nginx/html
+  # These containers are run during pod initialization
+  initContainers:
+  - name: install
+    image: busybox:1.28
+    command:
+    - wget
+    - "-O"
+    - "/work-dir/index.html"
+    - http://info.cern.ch
+    volumeMounts:
+    - name: workdir
+      mountPath: "/work-dir"
+  dnsPolicy: Default
+  volumes:
+  - name: workdir
+    emptyDir: {}
+
+---------------------------------------------
+
+Sidecar container
+it is an initcontainer that has the restart policy field set to always
+
+
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: myapp
+  labels:
+    app: myapp
+spec:
+      restartPolicy: Always
+      containers:
+        - name: myapp
+          image: alpine:latest
+          command: ['sh', '-c', 'while true; do echo "logging" >> /opt/logs.txt; sleep 1; done']
+          volumeMounts:
+            - name: data
+              mountPath: /opt
+      initContainers:
+        - name: logshipper
+          image: alpine:latest
+          # Setting restartPolicy: Always makes this a sidecar container.
+          command: ['sleep', '15']
+          volumeMounts:
+            - name: data
+              mountPath: /opt
+      volumes:
+        - name: data
+          emptyDir: {}
+
+
+Important Note:
+
+Init container as sidecar feature
+
+
+Before Kubernetes 1.28
+
+❌ restartPolicy in initContainers → INVALID
+Init containers must exit
+
+
+
+Kubernetes 1.28
+
+Feature introduced (BETA)
+restartPolicy: Always allowed in initContainers
+Feature gate required earlier
+
+
+
+Kubernetes 1.29+
+
+✅ Feature GA (Generally Available)
+Init containers can behave like sidecars
+
+related error: 
+payal@md63pv1c:~/ckad$ kubectl apply -f sidecar.yaml
+Error from server (BadRequest): error when creating "sidecar.yaml": Pod in version "v1" cannot be handled as a Pod: strict decoding error: unknown field "spec.initContainers[0].restartPolicy"
+
+fix: remove the restart policy from container level & apply it at pod level. restartPolicy is defined ONLY at Pod level. by default restartPolicy: Always
+------------------------------------
+
+
+Port Forwarding
+
+purpose: to test the accessibility of pod
+
+Port forwarding is a very simple way that exposes a POD port on the kubectl host that ​forwards to the POD. ​So kubectl port forward fw-nginx-8080-80 will expose port 8080 on the host that runs kubectl ​and forward that to port 80 in your POD. 
+
+kubectl port-forward mynginx 8080:80
+
+list the ip adreeses of pods
+kubectl get pods -o wide
+NAME      READY   STATUS    RESTARTS   AGE    IP           NODE       NOMINATED NODE   READINESS GATES
+myapp     1/1     Running   0          18m    10.244.0.8   minikube   <none>           <none>
+podname   1/1     Running   0          126m   10.244.0.3   minikube   <none>           <none>
+
+payal@md63pv1c:~/ckad$ kubectl run mynginx --image=nginx
+pod/mynginx created
+payal@md63pv1c:~/ckad$ kubectl port-forward mynginx 8080:80 &
+[3] 3143
+payal@md63pv1c:~/ckad$ Forwarding from 127.0.0.1:8080 -> 80
+Forwarding from [::1]:8080 -> 80
+
+payal@md63pv1c:~/ckad$ curl localhost:8080
+Handling connection for 8080
+<!DOCTYPE html>
+<html>
+<head>
+<title>Welcome to nginx!</title>
+------------------------------------------------------
+
+
+Restart Policy
+
+payal@md63pv1c:~/ckad$ kubectl get pods mynginx -o yaml | grep restartP
+  restartPolicy: Always
+
+payal@md63pv1c:~/ckad$ minikube ssh
+docker@minikube:~$ crictl ps
+CONTAINER           IMAGE                                                                             CREATED              STATE               NAME                      ATTEMPT             POD ID
+0e93bd5e3a375       nginx@sha256:7f0adca1fc6c29c8dc49a2e90037a10ba20dc266baaed0988e9fb4d0d8b85ba0     About a minute ago   Running             mynginx                   0                   64ef965b27a34
+8ec54ed40a7c3       mariadb@sha256:b3af559fc38e013c50dd5b5993bfbbb21125c1a62d976b3b0a14d9c4acaae578   About an hour ago    Running             microdb                   0                   242dac33c4ec0
+0d4ab70a85a67       6e38f40d628db                                                                     3 hours ago          Running             storage-provisioner       1                   e1c056b9ab6e1
+2099112f1e57a       5185b96f0becf                                                                     3 hours ago          Running             coredns                   0                   5b3c4832b30aa
+7bf470cca5f7b       46a6bb3c77ce0                                                                     3 hours ago          Running             kube-proxy                0                   adc10ca983492
+3ab535be5900c       655493523f607                                                                     3 hours ago          Running             kube-scheduler            0                   d626471bf6b23
+75e3e902709e2       e9c08e11b07f6                                                                     3 hours ago          Running             kube-controller-manager   0                   1af268293977c
+0fbdd46a773ef       fce326961ae2d                                                                     3 hours ago          Running             etcd                      0                   710a359e0a298
+fef80267d6619       deb04688c4a35                                                                     3 hours ago          Running             kube-apiserver            0                   22209a4d1923f
+docker@minikube:~$ crictl ps | grep mynginx
+0e93bd5e3a375       nginx@sha256:7f0adca1fc6c29c8dc49a2e90037a10ba20dc266baaed0988e9fb4d0d8b85ba0     About a minute ago   Running             mynginx                   0                   64ef965b27a34
+docker@minikube:~$ crictl stop mynginx
+FATA[0000] stopping the container "mynginx": rpc error: code = Unknown desc = Error response from daemon: No such container: mynginx
+docker@minikube:~$ crictl stop 0e93
+0e93
+
+hint: to logout use exit or ctrl + D
+docker@minikube:~$ logout
+ssh: Process exited with status 127
+payal@md63pv1c:~/ckad$ kubectl get pods mynginx
+NAME      READY   STATUS    RESTARTS        AGE
+mynginx   1/1     Running   1 (2m26s ago)   5m26s
+
+
+---------------------------------------------------
+
+
+Jobs
+
+A job starts a pod with restartPolicy sets to never. 
+to create a pod that runs to completion, use jobs instead.
+use spec.ttlSecondsAfterFinished to cleanup complrted jobs automatically.
+
+Kubernetes Job Types
+Job behavior is controlled by completions and parallelism
+1. Non‑parallel Job
+
+Runs one Pod at a time
+Job completes when the Pod succeeds
+If Pod fails, it restarts
+
+completions = 1
+parallelism = 1
+
+2. Parallel Job (Fixed completion count)
+
+Runs multiple Pods in parallel
+Job completes after N successful runs
+Number of parallel Pods limited by parallelism
+
+completions = n
+parallelism = m
+
+3. Parallel Job (Work queue type)
+
+Multiple Pods process items from a queue
+Job completes when any one Pod finishes successfully
+Useful for worker/queue patterns
+
+completions = 1
+parallelism = n
+
+Exam Tips
+
+completions = how many successful runs needed
+parallelism = how many Pods can run at the same time
+Jobs are for finite tasks, not long‑running apps
+
+
+kubectl create job -h |less 
+
+payal@md63pv1c:~/ckad$ kubectl create job onejob --image=busybox -- date
+job.batch/onejob created
+payal@md63pv1c:~/ckad$ kubectl get jobs,pods
+NAME               COMPLETIONS   DURATION   AGE
+job.batch/onejob   0/1           21s        21s
+
+NAME               READY   STATUS      RESTARTS      AGE
+pod/mynginx        1/1     Running     1 (16m ago)   19m
+pod/onejob-sw8f5   0/1     Completed   0             21s
+payal@md63pv1c:~/ckad$ kubectl get pods onejob-sw8f5 -o yaml | grep restartP
+  restartPolicy: Never
+payal@md63pv1c:~/ckad$ kubectl delete job one job
+Error from server (NotFound): jobs.batch "one" not found
+Error from server (NotFound): jobs.batch "job" not found
+payal@md63pv1c:~/ckad$ kubectl delete job onejob
+job.batch "onejob" deleted
+payal@md63pv1c:~/ckad$ kubectl create job twojob --image=busybox --dry-run=client -o yaml --sleep 5 > twojob.yaml
+error: unknown flag: --sleep
+See 'kubectl create job --help' for usage.
+payal@md63pv1c:~/ckad$ kubectl create job twojob --image=busybox --dry-run=client -o yaml -- sleep 5 > twojob.yaml
+payal@md63pv1c:~/ckad$ vi twojob.yaml
+payal@md63pv1c:~/ckad$ cat twojob.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  creationTimestamp: null
+  name: twojob
+spec:
+  completions: 3
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      creationTimestamp: null
+    spec:
+      containers:
+      - command:
+        - sleep
+        - "5"
+        image: busybox
+        name: twojob
+        resources: {}
+      restartPolicy: Never
+status: {}
+payal@md63pv1c:~/ckad$ kubectl apply -f twojob.yaml
+job.batch/twojob created
+payal@md63pv1c:~/ckad$ kubectl get jobs,pods
+NAME               COMPLETIONS   DURATION   AGE
+job.batch/twojob   1/3           23s        23s
+
+NAME               READY   STATUS      RESTARTS      AGE
+pod/mynginx        1/1     Running     1 (23m ago)   26m
+pod/twojob-2c9hf   0/1     Completed   0             11s
+pod/twojob-scxtn   0/1     Completed   0             23s
+payal@md63pv1c:~/ckad$ kubectl get jobs,pods
+NAME               COMPLETIONS   DURATION   AGE
+job.batch/twojob   2/3           32s        32s
+
+
+NAME               READY   STATUS      RESTARTS      AGE
+pod/mynginx        1/1     Running     1 (23m ago)   26m
+pod/twojob-2c9hf   0/1     Completed   0             34s
+pod/twojob-9wn8g   0/1     Completed   0             21s
+pod/twojob-scxtn   0/1     Completed   0             46s
+payal@md63pv1c:~/ckad$ kubectl get jobs
+NAME     COMPLETIONS   DURATION   AGE
+twojob   3/3           37s        64s
+payal@md63pv1c:~/ckad$ kubectl get jobs
+No resources found in default namespace.
+
+----------------------------
+
+cron jobs
+
+add schedule to a job
+to test a cron job usekubectl create job myjob --from=cronjob/mycronjob
+
+
+→ Shows help for creating cronjobs (arguments & options)
+
+
+
+kubectl create cronjob runme --image=busybox --schedule="*/2 * * * *" -- echo greetings from your cluster
+→ Creates a CronJob named runme
+→ Runs every 2 minutes
+→ Uses busybox image
+→ Executes the echo command
+
+
+
+kubectl create job runme --from=cronjob/runme
+→ Creates a one‑time Job manually from the CronJob
+→ Useful for testing CronJobs
+
+
+
+kubectl get cronjobs,jobs,pods
+→ Lists all CronJobs, Jobs, and Pods together
+
+
+
+kubectl logs runme-xxx-yyy
+→ Shows logs of a Pod created by the Job
+→ Pod name changes dynamically
+
+
+
+kubectl delete cronjob runme
+→ Deletes the CronJob
+→ Stops future scheduled Jobs
+→ Existing Jobs/Pods remain unless deleted
+----------------------------------------------------
+
+Cleaning Up Kubernetes Resources – Commands
+kubectl delete all
+→ Deletes common resources in current namespace
+→ Includes pods, services, deployments, etc.
+
+
+kubectl delete all --all
+→ Deletes all supported resources
+→ Only in the current namespace
+
+
+kubectl delete all --all --force --grace-period=-1
+→ Force deletes resources immediately
+→ Skips graceful shutdown
+→ Use for stuck or terminating resources
+
+
+------------------------------
+Storage
+
+Ephemeral Storage – Quick Notes
+
+- When a container starts, a working directory is created on the host machine.
+- A subdirectory inside it stores all changes made by the container.
+- This storage is temporary (ephemeral).
+- When the container stops or is removed, the storage is deleted.
+- Ephemeral storage is tied to a single host.
+- Not suitable for cloud setups with multiple container instances.
+
+
+Persistent Storage - Cloud Storage Needs – Quick Notes
+
+- Persistent storage requires data to be stored separately from containers.
+- Cloud storage should not be tied to a single host.
+- Host-bound storage needs synchronization when Pods run on different nodes.
+- Pod volumes are Pod-level properties.
+- Pod volumes allow containers to connect to defined storage types.
+- PersistentVolumes (PV) are independent API resources.
+- PVs can be dynamically discovered by running Pods.
+
+
+
+Pod Volumes –
+
+- Pod volumes are properties defined at the Pod level.
+- Volumes support many storage types (defined in pod.spec.volumes).
+- Best suited when Pods use a known, specific storage type.
+- For greater flexibility, use PersistentVolumes (PV).
+- Containers must mount volumes using
+  pod.spec.containers.volumeMounts.
+- No simple CLI command to create Pod volumes.
+- Volumes are configured using YAML definitions.
+
+cmd
+vi storage.yaml
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: redis
+spec:
+  containers:
+  - name: redis
+    image: redis
+    volumeMounts:
+    - name: redis-storage
+      mountPath: /data/redis
+  volumes:
+  - name: redis-storage
+    emptyDir: {}
+
+kubectl apply -f storage.yaml
+
+kubectl describe pods redis
+
+kubectl exec -it redis -- touch /data/redis/helloworld
+
+minikube ssh
+-->
+crictl ps | grep redis
+crictl stop <redis container id>
+exit
+
+kubectl get pods (redis pod restarted)
+ 
+kubectl exec -it redis -- ls -l /data/redis
+
+minikube ssh
+--->
+sudo find / -name "helloworld" 2>/dev/null (see the path of file storage)
+exit
+
+kubectl delete --force pod redis
+
+minikube ssh
+sudo find / -name "helloworld" 2>/dev/null (file deleted because the pod running the container deleted)
+
+
+---------------------------------------------------------
+
+Persistent Storage
+
+- Pod volumes can use persistent storage types.
+- PersistentVolume (PV) is a Kubernetes API resource for storage.
+- Pods access PVs using PersistentVolumeClaim (PVC).
+- PVC acts as a request for storage by a Pod.
+- PVs decouple Pods from specific storage implementations.
+- Pods use whatever storage is available that matches the claim.
+- Useful in DevOps environments with different storage per setup.
+
+- PersistentVolumes (PV) cannot be easily created via simple CLI commands.
+- PV creation is usually done using YAML definitions.
+- In many environments, PVs are created automatically.
+- Automatic creation uses StorageClass and a storage provisioner.
+- Manual PV creation requires setting the storageClassName field.
+- storageClassName links the PV to a PersistentVolumeClaim (PVC).
+- PVC uses this property to bind to the correct PV.
+
+
+Understanding storageClassName – 
+
+- storageClassName is used to group different storage types.
+- Example groupings:
+  - storageClassName: preprod → preproduction storage
+  - storageClassName: prod    → production storage
+- Storage created automatically by a StorageClass uses storageClassName.
+- PersistentVolumeClaims (PVC) must specify storageClassName.
+- storageClassName ensures PVC binds to the correct storage type.
+- Helps manage different storage needs across environments.
+
+
+payal@md63pv1c:~/ckad$ vi pv.yaml
+payal@md63pv1c:~/ckad$ cat pv.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: task-pv-volume
+  labels:
+    type: local
+spec:
+  storageClassName: manual
+  capacity:
+    storage: 10Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: "/mnt/data"
+
+payal@md63pv1c:~/ckad$ kubectl apply -f pv.yaml
+persistentvolume/task-pv-volume created
+
+payal@md63pv1c:~/ckad$ kubectl explain persistentvolume.spec | less
+
+payal@md63pv1c:~/ckad$ kubectl get pv
+NAME             CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS      CLAIM   STORAGECLASS   REASON   AGE
+task-pv-volume   10Gi       RWO            Retain           Available           manual                  4m57s
+
+payal@md63pv1c:~/ckad$ kubectl describe pv task-pv-volume
+Name:            task-pv-volume
+Labels:          type=local
+Annotations:     <none>
+Finalizers:      [kubernetes.io/pv-protection]
+StorageClass:    manual
+Status:          Available
+Claim:
+Reclaim Policy:  Retain
+Access Modes:    RWO
+VolumeMode:      Filesystem
+Capacity:        10Gi
+Node Affinity:   <none>
+Message:
+Source:
+    Type:          HostPath (bare host directory volume)
+    Path:          /mnt/data
+    HostPathType:
+Events:            <none>
+
+
+----------------------------------------------------
+Storage Class
+
+- StorageClass works with a storage provisioner to create PersistentVolumes (PV) on demand.
+- Storage provisioners are not part of core (vanilla) Kubernetes. They are provided by the Kubernetes ecosystem & may be integrated in a k8s distributions.
+- A storage provisioner is an application running inside Kubernete to communicates with site specific storage to create on-demand.
+- Without a storage provisioner, StorageClass has no effect.
+- Configuring StorageClass is not required for the CKAD exam.
+
+minikube addons list
+
+kubectl get storageclass
+
+kubectl describe storageclass
+
+----------------------------------------------
+
+Persistent Volume claim
+
+- PersistentVolumeClaim (PVC) is a request for storage in Kubernetes.
+- PVC allows Pods to use storage without knowing the exact storage type.
+- PVC binds to storage provided by a PersistentVolume (PV).
+- Binding is based on required attributes, not storage implementation.
+
+PVC Request Attributes:
+- storageClassName → use selector label 
+- accessModes →
+    - ReadWriteOnce (RWO)
+    - ReadWriteMany (RWX)
+    - ReadOnly (RO)
+- resources → defines required storage size
+
+- If storageClassName is not specified:
+  - PVC binds only to PVs created by a StorageClass.
+
+payal@md63pv1c:~/ckad$ vi pvc.yaml
+payal@md63pv1c:~/ckad$ cat pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: task-pv-claim
+spec:
+  storageClassName: manual
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 3Gi
+
+payal@md63pv1c:~/ckad$ kubectl apply -f pvc.yaml
+persistentvolumeclaim/task-pv-claim created
+
+payal@md63pv1c:~/ckad$ kubectl get pvc,pv
+NAME                                  STATUS   VOLUME           CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+persistentvolumeclaim/task-pv-claim   Bound    task-pv-volume   10Gi       RWO            manual         77s
+
+NAME                              CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM                   STORAGECLASS   REASON   AGE
+persistentvolume/task-pv-volume   10Gi       RWO            Retain           Bound    default/task-pv-claim   manual                  46m
+
+---------------------------------------------------
+
+Deployments 
+
+scalable application --deployments for stateless application  --deployment use replica set to scale application
+
+
+it offers updateStrategy
+
+for automatic scaling -- use HorizontolPodAutoscaler
+
+
+#Labels & selector
+• A label is a key-value pair that is commonly used in Kubernetes.
+
+    • Deployments created with kubectl create deploy automatically get the label
+      app=deploymentname
+
+    • Pods started with kubectl run automatically get the label
+      run=podname
+
+• The purpose of the label is to connect different objects:
+
+    • Deployments tracking Pods
+    • Services connecting to Pods
+
+• The selector is used on resources to specify which label to track.
+
+• As a command line argument, --selector can be used to filter output on the
+  presence of a label.
+
+kubectl create deploy webapp --image=nginx --replicas=3
+
+kubectl get deploy webapp -o yaml | less
+
+kubectl get all --selector=webapp
+
+kubectl get all --show-labels
+
+-----
+
+
+progressDeadlineSeconds: 600 (default)
+Kubernetes will wait up to 600 seconds (10 minutes) for the Deployment to successfully roll out.
+If progress is not observed within this time, the Deployment is marked as failed.
+
+Progress is considered made when Kubernetes sees any of the following during a rollout:
+
+New Pods are successfully created
+Old Pods are terminated
+New Pods become Ready
+
+If none of these happen within 600 seconds → rollout fails
+
+When the deadline is exceeded:
+
+The Deployment’s status becomes:
+ProgressDeadlineExceeded
+
+You’ll see it via:
+kubectl rollout status deployment <deployment-name>
+
+Kubernetes does NOT automatically rollback (unless you’ve built automation on top)
+
+Pods may still be running, but Kubernetes considers the rollout unhealthy.
+
+------------------
+
+Managing Labels
+
+- Use kubectl label to manually set labels.
+
+- Notice that when a label is set manually to a Deployment after its creation, it will not be inherited to child resources.
+
+- Use kubectl label key- to remove the label key with its value.
+
+kubectl create deploy nginx --image=nginx
+
+kubectl label deployment nginx state=demo
+
+kubectl get deployments --show-lavels
+
+kubectl get deployments --selector state-demo
+
+kubectl get deployment --selector app=nginx (default label)
+
+kubectl describe deployment nginx --> check lavel
+
+kubectl describe pod nginx-xxx
+
+kubect label pod nginx-xxx app-  ---> will remove autoassigned run label & start a new pod to meet the requirement
+
+kubectl get all --selector app=nginx
+------------------------
+
+Annotations
+
+- Annotations are used to store additional information in resources.
+
+- This can be generic information, like notes.
+
+- Annotations are also used by certain Kubernetes commands to store auto-managed information in the resource.
+
+kubectl create deploy notes --image=mginx --dry-run=client -o yaml > notes.yaml
+
+kubectl apply -f notes.yaml
+deployment.apps/notes created
+
+kubectl get deploy notes -o yaml | less
+
+kubectl annotate deploy notes newnote="my note"
+deployment.apps/notes annotated
+
+kubectl get deploy notes -o yaml | less
+
+------------------------------
+
+Scalability
+
+- Deployments use ReplicaSet to manage the expected number of application instances.
+
+- When an application is started using kubectl create deploy ... --replicas=3, the ReplicaSet ensures the desired number of instances is running.
+
+- To manually manage application scalability, use kubectl scale deploymentname --replicas=3
+
+ 2019  kubectl delete deployments --all --all-namespaces
+ 2022  kubectl get deployments --all-namespaces
+ 2023  kubectl create deploy webapp --image=nginmx --replicas=3
+ 2024  kubectl get all
+ 2025  kubectl delete pod webapp-67f789f758-fd97s
+ 2026  kubectl get all
+ 2027  kubectl scale deploy webapp --replicas=2
+ 2028  kubectl get all
+
+
+-------------------------
+
+Deployment Updates
+
+- Deployments make updating applications easier.
+
+- To manage how applications are updated, an update strategy is used:
+  - strategy.type.rollingUpdate updates application instances in batches to ensure application functionality continues to be offered at any time
+  - As a result of rollingUpdate, during the update different versions of the application will be running
+  - For applications that don't support offering multiple versions simultaneously, set strategy.type.recreate
+  - The recreate strategy brings down all application instances, after which the new application version is brought up.
+
+
+Managing Rolling Updates
+
+- To manage how rollingUpdate will happen, two parameters are used:
+  - maxSurge specifies how many application instances can be running during the update above the regular number of application instances.
+  - maxUnavailable defines how many application instances can be temporarily unavailable.
+
+
+
+kubectl create deploy myapp --image=nginx:1:17 --replicas=5
+kubectl get deploy myapp -o yaml | grep strategy
+kubectl get deploy myapp -o yaml | grep -A5 strategy
+kubectl get deploy myapp -o yaml | grep -B5 strategy
+kubectl set image deploy/myapp nginx=nginx:1:18
+kubectl get all --selector app=myapp
+kubectl set image deploy/myapp nginx=nginx:1.18; kubectl get all --selector app=myapp
+
+kubectl edit deploy myapp
+  strategy:
+    type: Recreate
+
+kubectl set image deploy/myapp nginx=nginx:1.19; kubectl get all --selector app=myapp
+
+kubectl get all --selector app=myapp
+
+-----------------------------------------------
+
+Deployments History
+
+- During the Deployment update procedure, the Deployment creates a new ReplicaSet that uses the new properties.
+
+- The old ReplicaSet is kept, but the number of Pods will be set to 0.
+
+- This makes it easy to roll back to the previous state.
+
+- kubectl rollout history will show the rollout history of a specific deployment, which can easily be reverted as well.
+
+- Use kubectl rollout history deployment mynginx --revision=1 to observe changes between versions.
+
+
+
+kubectl create deploy webapp --image=nginx --dry-run=client -o yaml > rolling.yaml
+
+
+ cat rolling.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  creationTimestamp: null
+  labels:
+    app: webapp
+  name: webapp
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: webapp
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 2
+      maxUnavailable: 1
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: webapp
+    spec:
+      containers:
+      - image: nginx:1.18
+        name: nginx
+        resources: {}
+status: {}
+---
+
+kubectl create -f rolling.yaml
+deployment.apps/webapp created
+
+kubectl rollout history deployment
+deployment.apps/webapp
+REVISION  CHANGE-CAUSE
+1         <none>
+
+kubectl edit deployments.app webapp
+deployment.apps/webapp edited   {chanhe image version)
+
+
+ kubectl rollout history deployment webapp
+deployment.apps/webapp
+REVISION  CHANGE-CAUSE
+1         <none>
+2         <none>
+
+kubectl describe deployment.app webapp
+
+ kubectl rollout history deployment webapp --revision=2
+deployment.apps/webapp with revision #2
+Pod Template:
+  Labels:       app=webapp
+        pod-template-hash=6bb8f6c665
+  Containers:
+   nginx:
+    Image:      nginx:1.15
+    Port:       <none>
+    Host Port:  <none>
+    Environment:        <none>
+    Mounts:     <none>
+  Volumes:      <none>
+
+kubectl rollout history deployment webapp --revision=1
+deployment.apps/webapp with revision #1
+Pod Template:
+  Labels:       app=webapp
+        pod-template-hash=74d57bc77d
+  Containers:
+   nginx:
+    Image:      nginx:1.18
+    Port:       <none>
+    Host Port:  <none>
+    Environment:        <none>
+    Mounts:     <none>
+  Volumes:      <none>
+
+
+kubectl rollout undo deployment webapp --to-revision=1
+deployment.apps/webapp rolled back
+
+-----------------------------
+
+statefulset
+
+
+- StatefulSet maintains the identity of Pods, even if they are restarted.
+
+- This is required by stateful applications, like databases.
+
+- StatefulSet is useful when one of the following is required:
+  - Stable, unique network identifiers
+  - Stable, persistent storage
+  - Ordered, graceful deployment and scaling
+  - Ordered and automated rolling updates
+
+- Setting up a StatefulSet is easier when using helm charts.
+
+
+StatefulSet Workings
+
+- Storage must be provisioned by a PersistentVolume and will be claimed by the StatefulSet volumeClaimTemplate, which generates a PVC.
+
+- Deleting a StatefulSet does not delete associated volumes.
+
+- StatefulSets require a headless Service (discussed later).
+
+- While creating the Pods, every next Pod copies the configuration of the Pod before and adds its unique identity.
+
+- As a result, Pods are created one-by-one, and it will take a while before all Pod instances are available.
+
+- It may be required to scale down the StatefulSet replicas to 0 prior to deletion.
+
+
+StatefulSet Storage
+
+- The StatefulSet volumeClaimTemplate generates a PVC that connects to a PV.
+
+- To connect to an existing PV, or request storage from a specific StorageClass, the storageClassName property is used.
+  - If no storageClassName property is set, storage is obtained from the default StorageClass.
+  - If no StorageClass is available, make sure that PVs with the appropriate storageClassName property are available!
+
+- Each Pod has its own storage; the application in the StatefulSet is expected to synchronize data between the different Pods.
+
+- This corresponds to common practice in databases.
+
+
+- kubectl apply -f statefulset-new.yaml
+
+- kubectl get pods,pvc,statefulset  # Pod is Pending as no storage is available
+
+- kubectl delete -f statefulset-new.yaml
+
+- edit statefulset-new.yaml and remove the storageClassName line
+
+- kubectl apply -f statefulset-new.yaml
+
+- kubectl get pods  # it still shows a state of pending
+
+- kubectl get pvc  # the PVC from the previous attempt have not been cleaned up and block new PVCs from being created
+
+- kubectl delete -f statefulset-new.yaml
+
+- kubectl delete pvc
+
+- kubectl apply -f statefulset-new.yaml  # now it works
+
+
+---------------------
+
+DaemonSet
+
+- A DaemonSet is a Deployment that starts one Pod instance on every node in the cluster.
+
+- This is useful in cases where a software component like an agent needs to be available on all cluster nodes.
+
+- When nodes are added or removed, the DaemonSet automatically changes the number of Pods accordingly.
+
+- Use YAML code to create DaemonSets.
+
+
+payal@md63pv1c:~$ kubectl create deploy webapp --image=nginx --dry-run=client -o yaml > daemon.yaml
+payal@md63pv1c:~$ vi daemon.yaml
+payal@md63pv1c:~$ cat daemon.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  creationTimestamp: null
+  labels:
+    app: webapp
+  name: webapp
+spec:
+  selector:
+    matchLabels:
+      app: webapp
+  strategy: {}
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: webapp
+    spec:
+      containers:
+      - image: nginx
+        name: nginx
+        resources: {}
+status: {}
+payal@md63pv1c:~$ kubectl apply -f daemon.yaml
+Error from server (BadRequest): error when creating "daemon.yaml": DaemonSet in version "v1" cannot be handled as a DaemonSet: strict decoding error: unknown field "spec.strategy"
+payal@md63pv1c:~$ vi daemon.yaml
+payal@md63pv1c:~$ kubectl apply -f daemon.yaml
+daemonset.apps/webapp created
+
+
+payal@md63pv1c:~$ cat daemon.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  creationTimestamp: null
+  labels:
+    app: webapp
+  name: webapp
+spec:
+  selector:
+    matchLabels:
+      app: webapp
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: webapp
+    spec:
+      containers:
+      - image: nginx
+        name: nginx
+        resources: {}
+status: {}
+
+
+payal@md63pv1c:~$ kubectl get ds,pods
+NAME                    DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+daemonset.apps/webapp   1         1         1       1            1           <none>          69s
+
+NAME               READY   STATUS    RESTARTS   AGE
+pod/webapp-g5t2w   1/1     Running   0          69s
+
+-------------------------------------------------------
+
+Autoscaling
+
+autoscaling using metrics server
+
+- Resources are in the course Git repository at https://github.com/sandervanvugt/ckad
+
+- cd ckad/autoscaling
+
+- docker build -t php-apache .
+
+- kubectl apply -f hpa.yaml  # using the image from the Dockerfile as provided by the image registry
+
+- kubectl autoscale deployment php-apache --cpu-percent=50 --min=1 --max=10
+
+- kubectl get hpa
+
+- From another terminal: kubectl run -it load-generator --rm --image=busybox --restart=Never -- /bin/sh -c "while sleep 0.01; do wget -q -O- http://php-apache; done"
+
+- Back to the original terminal: sleep 60; kubectl get hpa
+
+- minikube addons enable metrics-server
+
+- kubectl get hpa
+
+- kubectl get deploy php-apache
+
+- kubectl delete pod load-generator
+
+- kubectl get hpa
+
+- kubectl get deploy php-apache
+
+-----------------------------------------
+how to check available images in minikube
+
+minikube ssh
+
+crictl images
+
+
+----------------------------------
+
+Installing Kubernetes application
+
+Helm package manager
+
+Helm
+
+- Helm is the Kubernetes package manager and is used to streamline installing and managing Kubernetes applications.
+
+- Helm consists of the helm tool, which needs to be installed, and a chart.
+
+- A chart is a Helm package, which contains the following:
+  - A description of the package
+  - One or more templates containing Kubernetes manifest files
+
+- Charts can be stored locally, or accessed from remote Helm repositories.
+
+
+
+Installing the helm Binary
+
+- Fetch the binary from https://github.com/helm/helm/releases; check for the latest release!
+
+wget https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz
+
+tar -xvf helm-v4.1.4-linux-amd64.tar.gz
+
+sudo mv linux-amd64/helm /usr/local/bin/
+
+helm version
+
+source <(helm completion bash)
+
+
+---
+Helm Charts
+
+- Helm doesn't come with a default repository.
+
+- The main site for finding Helm charts, is through https://artifacthub.io
+
+- Search for specific software here, and run the commands to install it; for instance, to run the Kubernetes Dashboard:
+
+- helm repo add kubernetes-dashboard https://kubernetes.github.io/dashboard/
+
+- helm install kubernetes-dashboard kubernetes-dashboard/kubernetes-dashboard
+
+- The last command creates the local application name "kubernetes-dashboard" by installing the application "kubernetes-dashboard" from the repo "kubernetes-dashboard".
+
+---
+
+Using Helm Repositories
+
+- helm repo add bitnami https://charts.bitnami.com/bitnami
+
+- helm repo list
+
+- helm search repo bitnami  # searches for the word "bitnami"
+
+- helm search repo file  # searches for the word "file"
+
+- helm search repo nginx --versions  # shows different versions
+
+
+Installing Helm Charts
+
+- After adding repositories, use helm repo update to ensure access to the most up-to-date information.
+
+- Use helm install <name> <chart> to install the chart with default parameters.
+  - Notice that a chart may be installed multiple times, which is why it's important to assign the right name.
+
+- After installation, use helm list to list currently installed charts.
+
+- Optionally, use helm delete to remove currently installed charts.
+
+
+- helm install bitnami/mysql --generate-name
+
+- kubectl get all
+
+- helm show chart bitnami/mysql
+
+- helm show all bitnami/mysql
+
+- helm list [--all-namespaces]
+
+- helm status mysql-xxxx
+
+
+Customizing Helm Applications
+
+- A Helm chart consists of templates to which specific values are applied.
+
+- The values are stored in the values.yaml file, within the Helm chart.
+
+- Use helm show values to list current values (a lot!)
+
+- Read documentation on artifacthub.io for a list of all values.
+
+- Create a custom values.yaml which will be merged with the generic values.yaml file: helm install … --values values.yaml
+
+- When upgrading an application, you'll have to use --values values.yaml as well.
+
+
+Overriding Values
+
+- The default values.yaml file which is a part of the Helm chart contains default values which are defined as a key-value pair.
+
+- To get information about useful values, check the documentation of the Helm chart: artifacthub.io is a good place to do so.
+
+- While installing the chart, you can use a custom values.yaml file, provided with --values values.yaml as an argument to helm install to overwrite the default values.
+
+- Alternatively, use helm install … --set key=value to set individual values.
+
+- Best practice: use a values.yaml file and only use --set when absolutely necessary.
+
+
+
+Providing Custom Parameters
+
+- helm repo add bitnami https://charts.bitnami.com/bitnami
+
+- helm show values bitnami/nginx
+
+- helm show values bitnami/nginx | grep commonLabels
+
+- helm show values bitnami/nginx | grep replicaCount
+
+- vim values.yaml
+  - commonLabels: "type: helmapp"
+  - replicaCount: 3
+
+- helm install bitnami/nginx --generate-name --values values.yaml
+
+- helm list
+
+- helm get values nginx-xxxx  # shows custom values only
+
+- helm get values --all nginx-xxxx  # shows all values
+
+kubectl get deploy --show-labels
+---------------------------------------------
+
+Helm Upgrades
+
+- A Helm chart is the package you install from the Helm repository.
+
+- A Helm installation is an installed instance of that package.
+
+- A Helm release is a combination between a chart and an installation.
+
+- You can upgrade either of these.
+
+- For instance, to first run a nginx installation without exposing it, use helm install bitginx bitnami/nginx --set ingress.enabled=false
+
+- Next, to make the application accessible, use helm update bitginx bitnami/nginx --set ingress.enabled=true
+
+
+- Use helm repo update to fetch the latest version of charts from the repository.
+
+- Use helm upgrade bitginx bitnami/nginx to upgrade to the latest version of the application.
+
+------------------------
+
+Kustomize
+
+Understanding Kustomize
+
+- Kustomize is a Kubernetes feature that uses a file with the name kustomization.yaml to apply changes to a set of resources.
+
+- This is convenient for applying changes to input files that the user does not control himself, and which contents may change because of new versions appearing in Git.
+
+- Use kubectl apply -k ./ in the directory with the kustomization.yaml and the files it refers to to apply changes.
+
+- Use kubectl delete -k ./ in the same directory to delete all that was created by the Kustomization.
+
+
+
+Understanding a Sample kustomization.yaml
+
+- resources:  # defines which resources (in YAML files) apply
+  - deployment.yaml
+  - service.yaml
+
+- namePrefix: test-  # specifies a prefix should be added to all names
+
+- namespace: testing  # objects will be created in this specific namespace
+
+- commonLabels:  # labels that will be added to all objects
+  - environment: testing
+
+
+
+Using Kustomization Overlays - 1
+
+- Kustomization can be used to define a base configuration, as well as multiple deployment scenarios (overlays) as in dev, staging, and prod, for instance.
+
+- base
+  - deployment.yaml
+  - service.yaml
+  - kustomization.yaml
+
+- overlays
+  - dev
+    - kustomization.yaml
+  - staging
+    - kustomization.yaml
+  - prod
+    - kustomization.yaml
+
+
+
+Using Kustomization Overlays - 2
+
+- In each of the overlays/{dev,staging,prod}/kustomization.yaml, users would reference the base configuration in the resources field, and specify changes for that specific environment:
+
+- resources:
+  - ../../base
+
+- namePrefix: dev-
+- namespace: development
+
+- commonLabels:
+  - environment: development
+
+
+Demo: Using Kustomization
+
+- cat deployment.yaml
+
+- cat service.yaml
+
+- kubectl apply -f deployment.yaml service.yaml
+
+- cat kustomization.yaml
+
+- kubectl apply -k .
+
+
+--------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
